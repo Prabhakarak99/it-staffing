@@ -1,7 +1,7 @@
 export const dynamic = "force-dynamic";
 
 import { redirect } from "next/navigation";
-import { prisma } from "@/lib/prisma";
+import { unscopedPrisma as prisma } from "@/lib/prisma";
 import { ActivateForm } from "./activate-form";
 import { Briefcase, LinkIcon, Clock } from "lucide-react";
 
