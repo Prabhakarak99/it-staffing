@@ -73,8 +73,9 @@ export async function authUrl(state: string, loginHint?: string, scope = GMAIL_S
     response_type: "code",
     scope,
     access_type: "offline",
-    // Always show consent so Google returns a refresh token, even on a reconnect
-    prompt: "consent",
+    // Always show the account chooser (any Google account, not only the one signed in to the browser)
+    // and consent, so Google returns a refresh token, even on a reconnect
+    prompt: "select_account consent",
     include_granted_scopes: scope === GMAIL_SCOPE ? "true" : "false",
     state,
   });
