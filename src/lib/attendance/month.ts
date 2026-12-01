@@ -23,8 +23,10 @@ export interface DayCell {
   sandwich?: boolean;
   /** When the employee marked themselves in that day (ISO); absent when an admin set the day instead */
   markedAt?: string;
-  /** Marked in after 7:40 PM IST (rule from 2026-11-17) */
+  /** Marked in after 7:40 PM IST (rule from 2026-11-17), and not excused by an admin */
   late?: boolean;
+  /** Marked in late, but an admin set it to on time (e.g. a system issue); the note says why */
+  lateExcused?: string;
   /** The company holiday on this day */
   holiday?: { name: string; message: string | null };
 }
@@ -65,7 +67,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   const [attendance, leaves, holidayList] = await Promise.all([
     prisma.attendance.findMany({
       where: { userId, day: { gte: keyToDate(from), lte: keyToDate(to) } },
-      select: { day: true, status: true, markedAt: true, reviewedAt: true, reviewNote: true },
+      select: { day: true, status: true, markedAt: true, reviewedAt: true, reviewNote: true, lateExcused: true, lateExcuseNote: true },
     }),
     prisma.leaveRequest.findMany({
       where: { userId, status: { in: ["pending", "approved"] }, startDate: { lte: keyToDate(to) }, endDate: { gte: keyToDate(addDays(from, -2)) } },
@@ -81,6 +83,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   // Entry time: only when the employee marked in on that same Central day. A row an admin created
   // ("Set to present by admin") carries the admin's click time, which is not an entry time.
   const entryAt = new Map<string, Date>();
+  const excused = new Map(attendance.filter((a) => a.lateExcused).map((a) => [dateToKey(a.day), a.lateExcuseNote || "Set to on time by admin"]));
   for (const a of attendance) {
     const entry = entryTime(a);
     if (entry) entryAt.set(dateToKey(a.day), entry);
@@ -113,7 +116,12 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
     const h = holidays.get(day);
     if (status === "holiday" && h) return { day, status, holiday: { name: h.name, message: h.message } };
     const entry = status === "present" || status === "pending" ? entryAt.get(day) : undefined;
-    if (status !== "weekend") return entry ? { day, status, markedAt: entry.toISOString(), ...(isLate(day, entry) ? { late: true } : {}) } : { day, status };
+    if (status !== "weekend") {
+      if (!entry) return { day, status };
+      const late = isLate(day, entry);
+      const excuse = late ? excused.get(day) : undefined;
+      return { day, status, markedAt: entry.toISOString(), ...(late && !excuse ? { late: true } : {}), ...(excuse ? { lateExcused: excuse } : {}) };
+    }
     // Friday off → that Saturday counts as off too; Monday off → the Sunday before it
     const neighbour = weekday(day) === 6 ? addDays(day, -1) : addDays(day, 1);
     if (neighbour > today) return { day, status };

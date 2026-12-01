@@ -60,7 +60,8 @@ export async function getLeaveBalance(userId: string): Promise<LeaveBalance> {
     prisma.leaveRequest.aggregate({ where: { userId, status: "approved" }, _sum: { paidDays: true } }),
     prisma.leaveRequest.findMany({ where: { userId, status: "pending" }, select: { totalDays: true } }),
     prisma.attendance.findMany({
-      where: { userId, status: { in: ["approved", "pending"] }, day: { gte: keyToDate(LATE_RULE_START) } },
+      // Late logins an admin excused (e.g. a system issue) are not charged
+      where: { userId, status: { in: ["approved", "pending"] }, day: { gte: keyToDate(LATE_RULE_START) }, lateExcused: false },
       select: { day: true, markedAt: true, reviewedAt: true, reviewNote: true },
     }),
   ]);

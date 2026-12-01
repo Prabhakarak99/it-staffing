@@ -839,6 +839,9 @@ model Attendance {
   reviewedById String?
   reviewedAt   DateTime?
   reviewNote   String?
+  /// An admin cleared the late login for this day (e.g. a system issue): not counted as late
+  lateExcused    Boolean @default(false)
+  lateExcuseNote String?
 
   user       User        @relation("AttendanceUser", fields: [userId], references: [id], onDelete: Cascade)
   reviewedBy User?       @relation("AttendanceReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)

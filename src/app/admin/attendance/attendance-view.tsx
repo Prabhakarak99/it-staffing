@@ -17,6 +17,7 @@ import { isEditableDay } from "@/lib/attendance/cells";
 import type { DayCell, DayStatus, MonthSummary, MonthView } from "@/lib/attendance/month";
 import type { TeamMonthRow } from "@/lib/attendance/team";
 import type { HolidayInfo } from "@/lib/attendance/holidays";
+import type { LateRow } from "@/app/api/attendance/late/route";
 
 /** Opens the holiday popup for a holiday day (any grid) */
 const OpenHoliday = createContext<((cell: DayCell) => void) | null>(null);
@@ -121,6 +122,7 @@ export function AttendanceView(props: {
   const [confirming, setConfirming] = useState<{ userId: string; name: string; cell: DayCell } | null>(null);
   const [holidayCell, setHolidayCell] = useState<DayCell | null>(null);
   const [holidaysOpen, setHolidaysOpen] = useState(false);
+  const [lateOpen, setLateOpen] = useState(false);
 
   /** Admin correction: asks first, then sets the day present or absent */
   const setDay = (userId: string, cell: DayCell) => {
@@ -201,6 +203,15 @@ export function AttendanceView(props: {
           >
             <PartyPopper className="h-4 w-4" /> Holidays
           </button>
+          {props.canEdit && (
+            <button
+              type="button"
+              onClick={() => setLateOpen(true)}
+              className="flex items-center gap-1.5 rounded-xl border border-orange-200 bg-white px-3 py-2 text-[12.5px] font-semibold text-orange-700 shadow-sm hover:bg-orange-50"
+            >
+              <Clock className="h-4 w-4" /> Late logins
+            </button>
+          )}
           {tab !== "approvals" && (
             <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
               <Link href={href({ month: shiftMonth(month, -1) })} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Previous month">
@@ -257,6 +268,9 @@ export function AttendanceView(props: {
         </OpenHoliday.Provider>
       )}
       {holidayCell?.holiday && <HolidayPopup cell={holidayCell} onClose={() => setHolidayCell(null)} />}
+      {lateOpen && (
+        <LateLoginsDialog today={props.today} canEdit={props.canEdit} notify={show} onChanged={() => router.refresh()} onClose={() => setLateOpen(false)} />
+      )}
       {holidaysOpen && (
         <HolidaysDialog
           year={month.slice(0, 4)}
@@ -425,7 +439,7 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
             cell ? (
               <div
                 key={cell.day}
-                title={cell.holiday ? `${cell.holiday.name} · click to read` : `${CELL[cell.status].label}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST` : ""}${onEditDay && isEditableDay(cell, today) ? " · click to change" : ""}`}
+                title={cell.holiday ? `${cell.holiday.name} · click to read` : `${CELL[cell.status].label}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST` : ""}${cell.lateExcused ? ` · late, set to on time: ${cell.lateExcused}` : ""}${onEditDay && isEditableDay(cell, today) ? " · click to change" : ""}`}
                 onClick={clickFor(cell)}
                 className={cn(
                   "relative flex h-[78px] flex-col justify-between overflow-hidden rounded-xl border p-2",
@@ -444,7 +458,7 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
                   <DayBadge status={cell.status} />
                 </div>
                 <span className={cn("truncate text-[10px] font-medium", cell.status === "weekend" ? "text-slate-400" : "text-slate-500")}>
-                  {cell.holiday ? <b className="font-bold text-fuchsia-700">{cell.holiday.name}</b> : cell.sandwich ? "Sandwich" : cell.late ? <b className="font-bold text-orange-700">Late</b> : cell.markedAt ? "" : CELL[cell.status].label}
+                  {cell.holiday ? <b className="font-bold text-fuchsia-700">{cell.holiday.name}</b> : cell.sandwich ? "Sandwich" : cell.lateExcused ? <span className="font-semibold text-emerald-700">On time (excused)</span> : cell.late ? <b className="font-bold text-orange-700">Late</b> : cell.markedAt ? "" : CELL[cell.status].label}
                 </span>
               </div>
             ) : (
@@ -878,7 +892,7 @@ function TeamGrid({ team, month, today, canEdit, onEditDay, onOpen }: {
                       <td
                         key={cell.day}
                         onClick={cell.holiday && openHoliday ? () => openHoliday(cell) : editable ? () => onEditDay(r.userId, cell) : undefined}
-                        title={`${fmtDayKey(cell.day)}: ${cell.holiday ? cell.holiday.name : CELL[cell.status].label || "—"}${cell.sandwich ? " (sandwich)" : ""}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST${cell.late ? " (late)" : ""}` : ""}${editable ? ` · click to change` : ""}`}
+                        title={`${fmtDayKey(cell.day)}: ${cell.holiday ? cell.holiday.name : CELL[cell.status].label || "—"}${cell.sandwich ? " (sandwich)" : ""}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST${cell.late ? " (late)" : cell.lateExcused ? ` (late, set to on time: ${cell.lateExcused})` : ""}` : ""}${editable ? ` · click to change` : ""}`}
                         className={cn("border-b border-slate-100 px-0.5 py-1.5 group-hover:bg-slate-50", (editable || cell.holiday) && "cursor-pointer hover:!bg-indigo-50")}
                       >
                         <MiniCell cell={cell} />
@@ -1075,6 +1089,148 @@ function HolidaysDialog({ year: initialYear, canEdit, notify, onChanged, onClose
                 </li>
               ))}
             </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const LATE_REASONS = ["System issue", "Network / internet issue", "Power cut", "Approved by manager"];
+
+/** Admins: pick a date, see who logged in late, and set them to on time (e.g. a system issue) or back to late */
+function LateLoginsDialog({ today, canEdit, notify, onChanged, onClose }: {
+  today: string;
+  canEdit: boolean;
+  notify: (m: string, t: "success" | "error") => void;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const [day, setDay] = useState(today);
+  const [rows, setRows] = useState<LateRow[] | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [note, setNote] = useState("System issue");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/attendance/late?day=${day}`)
+      .then(async (r) => (r.ok ? r.json() : Promise.reject((await r.json().catch(() => ({}))).error ?? "Could not load")))
+      .then((list: LateRow[]) => {
+        if (!live) return;
+        setRows(list);
+        setPicked(new Set(list.filter((r) => !r.excused).map((r) => r.attendanceId)));
+      })
+      .catch((e) => live && (setRows([]), setLoadError(String(e))));
+    return () => { live = false; };
+  }, [day]);
+
+  const pickDay = (d: string) => { if (!d) return; setRows(null); setLoadError(""); setDay(d); };
+
+  const apply = async (ids: string[], excused: boolean) => {
+    setBusy(excused ? "excuse" : ids[0]);
+    const res = await fetch("/api/attendance/late", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day, attendanceIds: ids, excused, note }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => ({}));
+    setBusy(null);
+    if (!res?.ok) return notify(data?.error ?? "Could not save", "error");
+    setRows(data.rows);
+    setPicked(new Set((data.rows as LateRow[]).filter((r) => !r.excused).map((r) => r.attendanceId)));
+    notify(excused ? `${plural(data.updated, "late login")} set to on time · ${fmtDayKey(day)}` : "Set back to late", "success");
+    onChanged();
+  };
+
+  const open = (rows ?? []).filter((r) => !r.excused);
+  const done = (rows ?? []).filter((r) => r.excused);
+  const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const field = "h-9 rounded-lg border border-slate-200 bg-white px-3 text-[13px] shadow-sm focus:border-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-100";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+      <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
+      <div className="relative flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-50"><Clock className="h-4 w-4 text-orange-600" /></div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[14px] font-bold text-slate-900">Late logins</p>
+            <p className="text-[11.5px] text-slate-500">Set a late login to on time, e.g. after a system issue. It then isn&apos;t counted as late or charged as leave.</p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-orange-50/40 px-5 py-3">
+          <label className="text-[12px] font-semibold text-slate-700" htmlFor="late-day">Date</label>
+          <input id="late-day" type="date" className={field} value={day} max={today} onChange={(e) => pickDay(e.target.value)} />
+          <span className="text-[12px] text-slate-500">{fmtDayKey(day, { weekday: "long" })} · late after {LATE_AFTER_LABEL}</span>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          {!rows ? (
+            <p className="flex items-center gap-2 py-4 text-[12.5px] text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…</p>
+          ) : loadError ? (
+            <p className="py-4 text-[12.5px] font-medium text-rose-600">{loadError}</p>
+          ) : rows.length === 0 ? (
+            <p className="py-6 text-center text-[12.5px] text-slate-400">Nobody logged in late on {fmtDayKey(day)}.</p>
+          ) : (
+            <>
+              {open.length > 0 && (
+                <>
+                  <div className="flex items-center justify-between pb-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Counted as late ({open.length})</p>
+                    <button type="button" className="text-[11.5px] font-semibold text-indigo-600 hover:underline" onClick={() => setPicked(picked.size === open.length ? new Set() : new Set(open.map((r) => r.attendanceId)))}>
+                      {picked.size === open.length ? "Clear all" : "Select all"}
+                    </button>
+                  </div>
+                  <ul className="divide-y divide-slate-100">
+                    {open.map((r) => (
+                      <li key={r.attendanceId}>
+                        <label className="flex cursor-pointer items-center gap-3 py-2 text-[12.5px]">
+                          <input type="checkbox" className="h-4 w-4 accent-orange-600" checked={picked.has(r.attendanceId)} onChange={() => toggle(r.attendanceId)} disabled={!canEdit} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-semibold text-slate-800">{r.name}</span>
+                            <span className="block truncate text-[11.5px] text-slate-400">{r.email}</span>
+                          </span>
+                          <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[11.5px] font-bold text-orange-700">{fmtEntry(r.markedAt)} IST</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-2 space-y-2 rounded-lg bg-slate-50 p-3">
+                    <input className={cn(field, "w-full")} placeholder="Reason, e.g. System issue" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
+                    <div className="flex flex-wrap gap-1.5">
+                      {LATE_REASONS.map((r) => (
+                        <button key={r} type="button" onClick={() => setNote(r)} className={cn("rounded-full border px-2.5 py-0.5 text-[11px] font-medium", note === r ? "border-orange-300 bg-orange-100 text-orange-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100")}>{r}</button>
+                      ))}
+                    </div>
+                    <Button size="sm" disabled={!!busy || picked.size === 0 || !note.trim()} onClick={() => void apply([...picked], true)}>
+                      {busy === "excuse" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Set {picked.size} {picked.size === 1 ? "person" : "people"} to on time
+                    </Button>
+                  </div>
+                </>
+              )}
+              {done.length > 0 && (
+                <>
+                  <p className="pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Set to on time ({done.length})</p>
+                  <ul className="divide-y divide-slate-100">
+                    {done.map((r) => (
+                      <li key={r.attendanceId} className="flex items-center gap-3 py-2 text-[12.5px]">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold text-slate-800">{r.name} <span className="font-normal text-slate-400">· in at {fmtEntry(r.markedAt)} IST</span></span>
+                          <span className="block truncate text-[11.5px] text-emerald-700">{r.note}</span>
+                        </span>
+                        <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void apply([r.attendanceId], false)}>
+                          {busy === r.attendanceId && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Undo
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
           )}
         </div>
       </div>
