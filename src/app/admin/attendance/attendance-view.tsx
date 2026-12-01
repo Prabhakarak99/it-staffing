@@ -428,7 +428,7 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
           </span>
           <span className="flex items-center gap-1.5">
             <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">Sandwich</span>
-            Weekend counted because Friday and Monday were both off
+            Weekend day counted as off: Saturday after a Friday off, Sunday before a Monday off
           </span>
         </div>
       </div>
@@ -580,7 +580,7 @@ function LeaveRequestDialog({ today, onClose, onSaved }: { today: string; onClos
             ) : (
               <>
                 <p className="font-semibold text-slate-800">{plural(current.totalDays ?? 0, "day")} of leave</p>
-                {sandwich > 0 && <p className="text-[11.5px] text-slate-500">Includes {plural(sandwich, "weekend day")} (sandwich rule: Friday and Monday off)</p>}
+                {sandwich > 0 && <p className="text-[11.5px] text-slate-500">Includes {plural(sandwich, "weekend day")} (Friday off → Saturday, Monday off → Sunday)</p>}
                 <p className="mt-1 text-slate-600">
                   <span className="font-semibold text-sky-700">{current.paid} paid</span>
                   {!!current.unpaid && <> · <span className="font-semibold text-orange-600">{current.unpaid} unpaid (LOP)</span></>}

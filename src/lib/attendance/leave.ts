@@ -3,26 +3,27 @@ import { ACCRUAL_START_MONTH, addDays, dateToKey, eachDay, isWeekend, keyToDate,
 import { LATE_RULE_START, entryTime, isLate, lateLeaveDays } from "./late";
 
 /**
- * Days a leave request is charged for: every Mon–Fri in the range, plus "sandwich" weekends, where
- * the Friday before and the Monday after are both leave. A weekend between this request and an
- * existing (pending or approved) one is charged to this request, so Fri + Mon leave = 4 days.
+ * Days a leave request is charged for: every Mon–Fri in the range, plus the weekend days next to a
+ * leave day: a Saturday after a Friday off, a Sunday before a Monday off. A weekend day next to an
+ * existing (pending or approved) request is charged to this one only when not charged already, so
+ * Fri + Mon leave = 4 days.
  */
 export function chargedDays(start: string, end: string, otherLeave: Set<string>) {
   const range = eachDay(start, end);
   const inRange = new Set(range.filter((k) => !isWeekend(k)));
-  const isLeave = (k: string) => inRange.has(k) || otherLeave.has(k);
 
   const charged = new Set(inRange);
-  // Weekends inside the range, plus the one just before a Monday start / after a Friday end
+  // Weekend days inside the range, plus the Sunday before a Monday start and the Saturday after a Friday end
   const candidates = new Set(range.filter(isWeekend));
-  if (weekday(start) === 1) [addDays(start, -1), addDays(start, -2)].forEach((k) => candidates.add(k));
-  if (weekday(end) === 5) [addDays(end, 1), addDays(end, 2)].forEach((k) => candidates.add(k));
+  if (weekday(start) === 1) candidates.add(addDays(start, -1));
+  if (weekday(end) === 5) candidates.add(addDays(end, 1));
 
   for (const k of candidates) {
     if (otherLeave.has(k)) continue; // already charged to another request
-    const friday = weekday(k) === 6 ? addDays(k, -1) : addDays(k, -2);
-    const monday = weekday(k) === 6 ? addDays(k, 2) : addDays(k, 1);
-    if (isLeave(friday) && isLeave(monday)) charged.add(k);
+    // Saturday goes with its Friday, Sunday with its Monday
+    const neighbour = weekday(k) === 6 ? addDays(k, -1) : addDays(k, 1);
+    // Only when this request is the one taking that working day
+    if (inRange.has(neighbour)) charged.add(k);
   }
   return [...charged].sort();
 }

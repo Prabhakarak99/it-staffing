@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { isDayKey } from "@/lib/attendance/dates";
 import { chargedDays, getLeaveBalance, otherLeaveDays, splitPaid } from "@/lib/attendance/leave";
 
-/** GET /api/leave/preview?start=yyyy-mm-dd&end=yyyy-mm-dd — days charged (with sandwich weekends) and the paid/unpaid split */
+/** GET /api/leave/preview?start=yyyy-mm-dd&end=yyyy-mm-dd — days charged (with the weekend days next to Friday / Monday leave) and the paid/unpaid split */
 export async function GET(req: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

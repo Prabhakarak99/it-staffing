@@ -6,6 +6,7 @@ import { canApprove } from "@/lib/attendance/access";
 import { dateToKey, fmtDayKey, fmtMonth, isMonthKey, keyToDate, monthOf, monthRange, todayKey } from "@/lib/attendance/dates";
 import type { DayStatus } from "@/lib/attendance/month";
 import { getTeamMonth } from "@/lib/attendance/team";
+import { LATE_AFTER_LABEL } from "@/lib/attendance/late";
 
 export const maxDuration = 60;
 
@@ -24,6 +25,8 @@ const CODE: Record<DayStatus, { text: string; fill?: string; font?: string }> = 
 };
 
 const HEADER_FILL = "FF1E293B";
+// Logged in late: orange, as on screen
+const LATE = { fill: "FFFFEDD5", font: "FFC2410C" };
 
 /** GET /api/attendance/export?month=yyyy-mm — every employee's month as an Excel workbook */
 export async function GET(req: NextRequest) {
@@ -51,10 +54,10 @@ export async function GET(req: NextRequest) {
   // ── Sheet 1: attendance grid ──
   const ws = wb.addWorksheet("Attendance", { views: [{ state: "frozen", xSplit: 2, ySplit: 3 }] });
   const days = team[0]?.days.map((d) => d.day) ?? [];
-  const totals = ["Calendar Days", "Working Days", "Present", "Absent", "Paid Leave", "Unpaid Leave", "Pending", "Leave Balance"];
+  const totals = ["Calendar Days", "Working Days", "Present", "Absent", "Late Days", "Late Leave", "Paid Leave", "Unpaid Leave", "Pending", "Leave Balance"];
 
   ws.addRow([`Attendance — ${fmtMonth(month)}`]).font = { bold: true, size: 14 };
-  ws.addRow(["P = Present · A = Absent · P? = Awaiting approval · L = Paid leave · LOP = Unpaid leave · L? = Leave requested · WO = Weekend · * = sandwich weekend"]).font = { italic: true, size: 9, color: { argb: "FF64748B" } };
+  ws.addRow([`P = Present · A = Absent · P? = Awaiting approval · L = Paid leave · LOP = Unpaid leave · L? = Leave requested · WO = Weekend · * = weekend day counted (Saturday after a Friday off, Sunday before a Monday off) · orange = logged in late (after ${LATE_AFTER_LABEL}); 2 late days = half a day of leave, 3 = one day`]).font = { italic: true, size: 9, color: { argb: "FF64748B" } };
 
   const header = ws.addRow(["Employee", "Email", "Role", ...days.map((d) => fmtDayKey(d, { day: "numeric", weekday: "narrow" })), ...totals]);
   header.eachCell((c) => {
@@ -74,6 +77,8 @@ export async function GET(req: NextRequest) {
       r.summary.workingDays,
       r.summary.present,
       r.summary.absent,
+      r.summary.lateDays,
+      r.summary.lateLeave,
       r.summary.paidLeave,
       r.summary.unpaidLeave,
       r.summary.pending,
@@ -85,7 +90,14 @@ export async function GET(req: NextRequest) {
       cell.alignment = { horizontal: "center" };
       if (code.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: code.fill } };
       if (code.font) cell.font = { bold: d.status !== "weekend", color: { argb: code.font }, size: 10 };
+      if (d.late) {
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: LATE.fill } };
+        cell.font = { bold: true, color: { argb: LATE.font }, size: 10 };
+        cell.note = "Logged in late";
+      }
     });
+    const lateCell = row.getCell(4 + days.length + totals.indexOf("Late Days"));
+    if (r.summary.lateDays) lateCell.font = { bold: true, color: { argb: LATE.font } };
     for (let i = 0; i < totals.length; i++) row.getCell(4 + days.length + i).alignment = { horizontal: "center" };
   }
 
@@ -104,9 +116,21 @@ export async function GET(req: NextRequest) {
     c.alignment = { horizontal: "center" };
   });
   const entry = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "");
-  for (const r of team) es.addRow([r.name, ...r.days.map((d) => entry(d.markedAt))]);
+  es.getRow(2).getCell(days.length + 2).value = "Late Days";
+  Object.assign(es.getRow(2).getCell(days.length + 2), { font: { bold: true, color: { argb: "FFFFFFFF" } }, fill: { type: "pattern", pattern: "solid", fgColor: { argb: HEADER_FILL } }, alignment: { horizontal: "center" } });
+  for (const r of team) {
+    const row = es.addRow([r.name, ...r.days.map((d) => (d.markedAt ? `${entry(d.markedAt)}${d.late ? " (late)" : ""}` : "")), r.summary.lateDays]);
+    r.days.forEach((d, i) => {
+      if (!d.late) return;
+      const cell = row.getCell(2 + i);
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: LATE.fill } };
+      cell.font = { bold: true, color: { argb: LATE.font } };
+    });
+    row.getCell(days.length + 2).alignment = { horizontal: "center" };
+  }
   es.getColumn(1).width = 24;
-  days.forEach((_, i) => (es.getColumn(2 + i).width = 9));
+  days.forEach((_, i) => (es.getColumn(2 + i).width = 13));
+  es.getColumn(days.length + 2).width = 11;
 
   // ── Sheet 2: leave requests touching the month ──
   const ls = wb.addWorksheet("Leave Requests", { views: [{ state: "frozen", ySplit: 1 }] });

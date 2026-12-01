@@ -17,7 +17,7 @@ export type DayStatus =
 export interface DayCell {
   day: string;
   status: DayStatus;
-  /** Weekend charged because the Friday and Monday around it are leave / absent */
+  /** Weekend day charged because the working day next to it is leave / absent (Saturday ← Friday, Sunday ← Monday) */
   sandwich?: boolean;
   /** When the employee marked themselves in that day (ISO); absent when an admin set the day instead */
   markedAt?: string;
@@ -68,6 +68,8 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   ]);
 
   const marks = new Map(attendance.map((a) => [dateToKey(a.day), a.status]));
+  // An admin's "Set to absent" counts on any day, a weekend included
+  const adminAbsent = new Set(attendance.filter((a) => a.status === "rejected" && a.reviewNote?.startsWith("Set to absent")).map((a) => dateToKey(a.day)));
   // Entry time: only when the employee marked in on that same Central day. A row an admin created
   // ("Set to present by admin") carries the admin's click time, which is not an entry time.
   const entryAt = new Map<string, Date>();
@@ -90,7 +92,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
     const mark = marks.get(k);
     if (mark === "approved") return "present";
     if (mark === "pending") return "pending";
-    if (mark === "rejected") return isWeekend(k) ? "weekend" : "absent";
+    if (mark === "rejected") return isWeekend(k) && !adminAbsent.has(k) ? "weekend" : "absent";
     if (k < start) return "none";
     if (isWeekend(k)) return "weekend";
     return k === today ? "today" : "absent";
@@ -100,13 +102,10 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
     const status = baseStatus(day);
     const entry = status === "present" || status === "pending" ? entryAt.get(day) : undefined;
     if (status !== "weekend") return entry ? { day, status, markedAt: entry.toISOString(), ...(isLate(day, entry) ? { late: true } : {}) } : { day, status };
-    // Sandwich: Friday and Monday around this weekend both not worked → the weekend counts too
-    const friday = weekday(day) === 6 ? addDays(day, -1) : addDays(day, -2);
-    const monday = weekday(day) === 6 ? addDays(day, 2) : addDays(day, 1);
-    if (monday > today) return { day, status };
-    const fri = baseStatus(friday);
-    const mon = baseStatus(monday);
-    if (NOT_WORKED.has(fri) && NOT_WORKED.has(mon)) return { day, status: "absent", sandwich: true };
+    // Friday off → that Saturday counts as off too; Monday off → the Sunday before it
+    const neighbour = weekday(day) === 6 ? addDays(day, -1) : addDays(day, 1);
+    if (neighbour > today) return { day, status };
+    if (NOT_WORKED.has(baseStatus(neighbour))) return { day, status: "absent", sandwich: true };
     return { day, status };
   });
 
