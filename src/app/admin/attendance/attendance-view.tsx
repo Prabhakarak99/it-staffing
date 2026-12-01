@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  CalendarCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Download, Loader2, Palmtree, Plus, ShieldCheck, Users2, X,
+  CalendarCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Download, Loader2, Palmtree, PartyPopper, Plus, ShieldCheck, Trash2, Users2, X,
 } from "lucide-react";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,10 @@ import { LATE_AFTER_LABEL, LATE_RULE_START, LOGIN_TIME_LABEL } from "@/lib/atten
 import { isEditableDay } from "@/lib/attendance/cells";
 import type { DayCell, DayStatus, MonthSummary, MonthView } from "@/lib/attendance/month";
 import type { TeamMonthRow } from "@/lib/attendance/team";
+import type { HolidayInfo } from "@/lib/attendance/holidays";
+
+/** Opens the holiday popup for a holiday day (any grid) */
+const OpenHoliday = createContext<((cell: DayCell) => void) | null>(null);
 
 export interface LeaveRow {
   id: string;
@@ -48,6 +52,7 @@ const CELL: Record<DayStatus, { label: string; box: string; badge?: string }> = 
   unpaid: { label: "Unpaid leave", box: "border-orange-200 bg-orange-50", badge: "bg-orange-500 text-white" },
   "leave-pending": { label: "Leave requested", box: "border-violet-200 bg-violet-50", badge: "bg-violet-400 text-white" },
   weekend: { label: "Weekend", box: "border-slate-100 bg-slate-50" },
+  holiday: { label: "Holiday", box: "border-fuchsia-200 bg-fuchsia-50", badge: "bg-fuchsia-500 text-white" },
   today: { label: "Not marked yet", box: "border-indigo-300 bg-white ring-2 ring-indigo-200" },
   future: { label: "", box: "border-slate-100 bg-white" },
   none: { label: "", box: "border-slate-100 bg-white" },
@@ -62,6 +67,7 @@ function DayBadge({ status }: { status: DayStatus }) {
     case "leave": return <span className={cn(cls, CELL.leave.badge)}>L</span>;
     case "unpaid": return <span className={cn(cls, CELL.unpaid.badge, "text-[9px]")}>LOP</span>;
     case "leave-pending": return <span className={cn(cls, CELL["leave-pending"].badge)}>L?</span>;
+    case "holiday": return <span className={cn(cls, CELL.holiday.badge)}><PartyPopper className="h-3.5 w-3.5" /></span>;
     default: return null;
   }
 }
@@ -113,6 +119,8 @@ export function AttendanceView(props: {
   const [openEmployee, setOpenEmployee] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ userId: string; name: string; cell: DayCell } | null>(null);
+  const [holidayCell, setHolidayCell] = useState<DayCell | null>(null);
+  const [holidaysOpen, setHolidaysOpen] = useState(false);
 
   /** Admin correction: asks first, then sets the day present or absent */
   const setDay = (userId: string, cell: DayCell) => {
@@ -163,6 +171,7 @@ export function AttendanceView(props: {
   return (
     <>
       <Header title="Attendance" subtitle="Daily attendance, monthly calendar and leave" />
+      <OpenHoliday.Provider value={setHolidayCell}>
       <div className="space-y-5 p-6">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
@@ -185,8 +194,15 @@ export function AttendanceView(props: {
               {props.hasOwnCalendar ? "← Back to my attendance" : "← Back to team"}
             </Link>
           )}
+          <button
+            type="button"
+            onClick={() => setHolidaysOpen(true)}
+            className={cn("flex items-center gap-1.5 rounded-xl border border-fuchsia-200 bg-white px-3 py-2 text-[12.5px] font-semibold text-fuchsia-700 shadow-sm hover:bg-fuchsia-50", "ml-auto")}
+          >
+            <PartyPopper className="h-4 w-4" /> Holidays
+          </button>
           {tab !== "approvals" && (
-            <div className="ml-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
               <Link href={href({ month: shiftMonth(month, -1) })} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Previous month">
                 <ChevronLeft className="h-4 w-4" />
               </Link>
@@ -225,7 +241,10 @@ export function AttendanceView(props: {
         )}
       </div>
 
+      </OpenHoliday.Provider>
+
       {employee && (
+        <OpenHoliday.Provider value={setHolidayCell}>
         <EmployeeDialog
           row={employee}
           month={month}
@@ -234,6 +253,17 @@ export function AttendanceView(props: {
           saving={saving}
           onEditDay={(cell) => setDay(employee.userId, cell)}
           onClose={() => setOpenEmployee(null)}
+        />
+        </OpenHoliday.Provider>
+      )}
+      {holidayCell?.holiday && <HolidayPopup cell={holidayCell} onClose={() => setHolidayCell(null)} />}
+      {holidaysOpen && (
+        <HolidaysDialog
+          year={month.slice(0, 4)}
+          canEdit={props.canEdit}
+          notify={show}
+          onChanged={() => router.refresh()}
+          onClose={() => setHolidaysOpen(false)}
         />
       )}
       {confirming && (
@@ -340,7 +370,8 @@ function LeaveBalanceBar({ balance, canRequest, onRequest, viewing }: {
 function SummaryCards({ summary }: { summary: MonthSummary }) {
   const cards = [
     { label: "Calendar Days", value: summary.calendarDays, color: "text-slate-800" },
-    { label: "Working Days (Mon–Fri)", value: summary.workingDays, color: "text-slate-800" },
+    { label: summary.holidays ? "Working Days (Mon–Fri, less holidays)" : "Working Days (Mon–Fri)", value: summary.workingDays, color: "text-slate-800" },
+    ...(summary.holidays ? [{ label: "Holidays", value: summary.holidays, color: "text-fuchsia-600" }] : []),
     { label: "Present", value: summary.present, color: "text-emerald-600" },
     { label: "Absent", value: summary.absent, color: "text-rose-600" },
     { label: "Paid Leave", value: summary.paidLeave, color: "text-sky-600" },
@@ -349,7 +380,7 @@ function SummaryCards({ summary }: { summary: MonthSummary }) {
     { label: summary.lateLeave ? `Late Days (${summary.lateLeave} leave)` : "Late Days", value: summary.lateDays, color: "text-orange-600" },
   ];
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
+    <div className={cn("grid grid-cols-2 gap-3 sm:grid-cols-4", cards.length > 8 ? "xl:grid-cols-9" : "xl:grid-cols-8")}>
       {cards.map((c) => (
         <div key={c.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
           <p className={cn("text-[24px] font-extrabold tabular-nums leading-none", c.color)}>{c.value}</p>
@@ -367,6 +398,9 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
   /** Inside a dialog: no card chrome */
   flat?: boolean;
 }) {
+  const openHoliday = useContext(OpenHoliday);
+  const clickFor = (cell: DayCell) =>
+    cell.holiday && openHoliday ? () => openHoliday(cell) : onEditDay && isEditableDay(cell, today) ? () => onEditDay(cell) : undefined;
   return (
     <div className={cn(!flat && "overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm")}>
       {!flat && (
@@ -391,12 +425,12 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
             cell ? (
               <div
                 key={cell.day}
-                title={`${CELL[cell.status].label}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST` : ""}${onEditDay && isEditableDay(cell, today) ? " · click to change" : ""}`}
-                onClick={onEditDay && isEditableDay(cell, today) ? () => onEditDay(cell) : undefined}
+                title={cell.holiday ? `${cell.holiday.name} · click to read` : `${CELL[cell.status].label}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST` : ""}${onEditDay && isEditableDay(cell, today) ? " · click to change" : ""}`}
+                onClick={clickFor(cell)}
                 className={cn(
                   "relative flex h-[78px] flex-col justify-between overflow-hidden rounded-xl border p-2",
                   cell.late ? "border-orange-400 bg-orange-100" : CELL[cell.status].box,
-                  onEditDay && isEditableDay(cell, today) && "cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md",
+                  clickFor(cell) && "cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md",
                 )}
               >
                 {/* Entry time (IST), written diagonally across the box */}
@@ -410,7 +444,7 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
                   <DayBadge status={cell.status} />
                 </div>
                 <span className={cn("truncate text-[10px] font-medium", cell.status === "weekend" ? "text-slate-400" : "text-slate-500")}>
-                  {cell.sandwich ? "Sandwich" : cell.late ? <b className="font-bold text-orange-700">Late</b> : cell.markedAt ? "" : CELL[cell.status].label}
+                  {cell.holiday ? <b className="font-bold text-fuchsia-700">{cell.holiday.name}</b> : cell.sandwich ? "Sandwich" : cell.late ? <b className="font-bold text-orange-700">Late</b> : cell.markedAt ? "" : CELL[cell.status].label}
                 </span>
               </div>
             ) : (
@@ -419,7 +453,7 @@ function CalendarGrid({ view, today, onEditDay, flat }: {
           )}
         </div>
         <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-[11px] text-slate-500">
-          {(["present", "absent", "pending", "leave", "unpaid", "leave-pending"] as DayStatus[]).map((s) => (
+          {(["present", "absent", "pending", "leave", "unpaid", "leave-pending", "holiday"] as DayStatus[]).map((s) => (
             <span key={s} className="flex items-center gap-1.5"><DayBadge status={s} /> {CELL[s].label}</span>
           ))}
           <span className="flex items-center gap-1.5">
@@ -780,6 +814,7 @@ function MiniCell({ cell }: { cell: DayCell }) {
     case "unpaid": return <span className={cn(base, "bg-orange-500 text-[8px] text-white")}>LOP</span>;
     case "leave-pending": return <span className={cn(base, "bg-violet-400 text-white")}>L?</span>;
     case "weekend": return <span className={cn(base, "text-slate-300")}>·</span>;
+    case "holiday": return <span className={cn(base, "bg-fuchsia-500 text-white")}>H</span>;
     case "today": return <span className={cn(base, "border border-dashed border-indigo-300")} />;
     default: return <span className={base} />;
   }
@@ -795,6 +830,7 @@ function TeamGrid({ team, month, today, canEdit, onEditDay, onOpen }: {
 }) {
   const days = team[0]?.days ?? [];
   const first = team[0]?.summary;
+  const openHoliday = useContext(OpenHoliday);
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-5 py-4">
@@ -841,9 +877,9 @@ function TeamGrid({ team, month, today, canEdit, onEditDay, onOpen }: {
                     return (
                       <td
                         key={cell.day}
-                        onClick={editable ? () => onEditDay(r.userId, cell) : undefined}
-                        title={`${fmtDayKey(cell.day)}: ${CELL[cell.status].label || "—"}${cell.sandwich ? " (sandwich)" : ""}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST${cell.late ? " (late)" : ""}` : ""}${editable ? ` · click to change` : ""}`}
-                        className={cn("border-b border-slate-100 px-0.5 py-1.5 group-hover:bg-slate-50", editable && "cursor-pointer hover:!bg-indigo-50")}
+                        onClick={cell.holiday && openHoliday ? () => openHoliday(cell) : editable ? () => onEditDay(r.userId, cell) : undefined}
+                        title={`${fmtDayKey(cell.day)}: ${cell.holiday ? cell.holiday.name : CELL[cell.status].label || "—"}${cell.sandwich ? " (sandwich)" : ""}${cell.markedAt ? ` · in at ${fmtEntry(cell.markedAt)} IST${cell.late ? " (late)" : ""}` : ""}${editable ? ` · click to change` : ""}`}
+                        className={cn("border-b border-slate-100 px-0.5 py-1.5 group-hover:bg-slate-50", (editable || cell.holiday) && "cursor-pointer hover:!bg-indigo-50")}
                       >
                         <MiniCell cell={cell} />
                       </td>
@@ -896,6 +932,150 @@ function EmployeeDialog({ row, month, today, canEdit, saving, onEditDay, onClose
             {canEdit && <span className="ml-2 text-indigo-600">Click a day to mark it present or absent (you confirm first).</span>}
           </p>
           <CalendarGrid view={{ month, days: row.days }} today={today} onEditDay={canEdit ? onEditDay : undefined} flat />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A holiday day clicked in any grid: its name and message */
+function HolidayPopup({ cell, onClose }: { cell: DayCell; onClose: () => void }) {
+  if (!cell.holiday) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+      <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
+      <div className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-xl">
+        <div className="bg-gradient-to-br from-fuchsia-500 to-pink-500 px-6 py-5 text-white">
+          <button onClick={onClose} className="absolute right-3 top-3 text-white/70 hover:text-white" aria-label="Close"><X className="h-4 w-4" /></button>
+          <PartyPopper className="h-8 w-8" />
+          <p className="mt-2 text-[18px] font-extrabold leading-tight">{cell.holiday.name}</p>
+          <p className="mt-0.5 text-[12.5px] text-white/85">{fmtDayKey(cell.day, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</p>
+        </div>
+        <div className="px-6 py-5">
+          <p className="whitespace-pre-line text-[13.5px] leading-relaxed text-slate-700">{cell.holiday.message || "Office holiday. Enjoy the day!"}</p>
+          <p className="mt-3 text-[11.5px] text-slate-400">A holiday is not a working day: it isn&apos;t counted as absent or as leave.</p>
+          <Button className="mt-4 w-full" onClick={onClose}>Close</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The company's holidays for a year; admins add (pick a date, name, message) and remove them */
+function HolidaysDialog({ year: initialYear, canEdit, notify, onChanged, onClose }: {
+  year: string;
+  canEdit: boolean;
+  notify: (m: string, t: "success" | "error") => void;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const [year, setYear] = useState(initialYear);
+  const [list, setList] = useState<HolidayInfo[] | null>(null);
+  const [form, setForm] = useState({ day: "", name: "", message: "" });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/attendance/holidays?year=${year}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((rows: HolidayInfo[]) => live && setList(rows))
+      .catch(() => live && setList([]));
+    return () => { live = false; };
+  }, [year, reload]);
+
+  const changeYear = (n: number) => { setList(null); setYear(String(Number(year) + n)); };
+
+  const save = async () => {
+    setBusy("save");
+    const res = await fetch("/api/attendance/holidays", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) }).catch(() => null);
+    const data = await res?.json().catch(() => ({}));
+    setBusy(null);
+    if (!res?.ok) return notify(data?.error ?? "Could not save the holiday", "error");
+    const extra = data.leaveAdjusted ? ` · leave recounted for ${plural(data.leaveAdjusted, "request")}` : "";
+    notify(`${form.name} ${data.updated ? "updated" : "added"} on ${fmtDayKey(form.day)}${extra}`, "success");
+    if (form.day.slice(0, 4) !== year) { setList(null); setYear(form.day.slice(0, 4)); } else setReload((n) => n + 1);
+    setForm({ day: "", name: "", message: "" });
+    onChanged();
+  };
+
+  const remove = async (h: HolidayInfo) => {
+    if (!confirm(`Remove ${h.name} (${fmtDayKey(h.day)})? That day becomes a working day again.`)) return;
+    setBusy(h.id);
+    const res = await fetch(`/api/attendance/holidays/${h.id}`, { method: "DELETE" }).catch(() => null);
+    setBusy(null);
+    if (!res?.ok) return notify("Could not remove the holiday", "error");
+    notify(`${h.name} removed`, "success");
+    setReload((n) => n + 1);
+    onChanged();
+  };
+
+  const field = "h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-[13px] shadow-sm focus:border-fuchsia-400 focus:outline-none focus:ring-2 focus:ring-fuchsia-100";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+      <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
+      <div className="relative flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-fuchsia-50"><PartyPopper className="h-4 w-4 text-fuchsia-600" /></div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[14px] font-bold text-slate-900">Holidays &amp; festivals</p>
+            <p className="text-[11.5px] text-slate-500">Not working days: never counted as absent or leave.</p>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5">
+            <button onClick={() => changeYear(-1)} className="rounded-md p-1 text-slate-500 hover:bg-slate-100" aria-label="Previous year"><ChevronLeft className="h-4 w-4" /></button>
+            <span className="min-w-[44px] text-center text-[13px] font-bold text-slate-800">{year}</span>
+            <button onClick={() => changeYear(1)} className="rounded-md p-1 text-slate-500 hover:bg-slate-100" aria-label="Next year"><ChevronRight className="h-4 w-4" /></button>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+
+        {canEdit && (
+          <form className="space-y-2 border-b border-slate-100 bg-fuchsia-50/40 px-5 py-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+            <p className="text-[12px] font-semibold text-slate-700">Add a holiday</p>
+            <div className="grid gap-2 sm:grid-cols-[160px_1fr]">
+              <input type="date" className={field} value={form.day} onChange={(e) => setForm((f) => ({ ...f, day: e.target.value }))} aria-label="Date" required />
+              <input className={field} placeholder="Name, e.g. Diwali" maxLength={80} value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} required />
+            </div>
+            <textarea
+              className={cn(field, "h-20 resize-none py-2")}
+              placeholder="Message shown when someone clicks the day (optional), e.g. Happy Diwali to you and your family!"
+              maxLength={1000}
+              value={form.message}
+              onChange={(e) => setForm((f) => ({ ...f, message: e.target.value }))}
+            />
+            <Button size="sm" type="submit" disabled={!!busy || !form.day || !form.name.trim()}>
+              {busy === "save" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} Add holiday
+            </Button>
+          </form>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          {!list ? (
+            <p className="flex items-center gap-2 py-4 text-[12.5px] text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…</p>
+          ) : list.length === 0 ? (
+            <p className="py-6 text-center text-[12.5px] text-slate-400">No holidays in {year} yet.{canEdit ? " Add one above." : ""}</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {list.map((h) => (
+                <li key={h.id} className="flex items-start gap-3 py-2.5">
+                  <div className="w-14 shrink-0 rounded-lg bg-fuchsia-50 py-1 text-center">
+                    <p className="text-[10px] font-semibold uppercase text-fuchsia-600">{fmtDayKey(h.day, { month: "short" })}</p>
+                    <p className="text-[16px] font-extrabold leading-none text-fuchsia-700">{Number(h.day.slice(8))}</p>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[13px] font-semibold text-slate-800">{h.name} <span className="font-normal text-slate-400">· {fmtDayKey(h.day, { weekday: "long" })}</span></p>
+                    {h.message && <p className="mt-0.5 line-clamp-2 text-[12px] text-slate-500">{h.message}</p>}
+                  </div>
+                  {canEdit && (
+                    <button onClick={() => void remove(h)} disabled={!!busy} className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label={`Remove ${h.name}`}>
+                      {busy === h.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </div>

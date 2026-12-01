@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canApprove, isPocRole, isSuperAdmin } from "@/lib/attendance/access";
 import { dateToKey } from "@/lib/attendance/dates";
+import { holidayKeys } from "@/lib/attendance/holidays";
 import { chargedDays, getLeaveBalance, otherLeaveDays, splitPaid } from "@/lib/attendance/leave";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -45,7 +46,8 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
   }
 
   // Recount against what is approved / pending now (another request may have been cancelled meanwhile)
-  const days = chargedDays(dateToKey(leave.startDate), dateToKey(leave.endDate), await otherLeaveDays(leave.userId, leave.id));
+  const [from, to] = [dateToKey(leave.startDate), dateToKey(leave.endDate)];
+  const days = chargedDays(from, to, await otherLeaveDays(leave.userId, leave.id), await holidayKeys(from, to));
   const balance = await getLeaveBalance(leave.userId);
   const { paid, unpaid } = splitPaid(days.length, balance.available);
 

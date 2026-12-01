@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { marksAttendance } from "@/lib/attendance/access";
 import { addDays, isDayKey, keyToDate, todayKey } from "@/lib/attendance/dates";
 import { chargedDays, otherLeaveDays } from "@/lib/attendance/leave";
+import { holidayKeys } from "@/lib/attendance/holidays";
 
 /** Leave can be requested up to this many days back (e.g. sick leave entered after the fact) */
 const BACKDATE_DAYS = 31;
@@ -28,8 +29,8 @@ export async function POST(req: NextRequest) {
   if ([...other].some((d) => d >= start && d <= end)) {
     return NextResponse.json({ error: "You already have leave on some of these days" }, { status: 400 });
   }
-  const days = chargedDays(start, end, other);
-  if (days.length === 0) return NextResponse.json({ error: "These dates are only weekend days" }, { status: 400 });
+  const days = chargedDays(start, end, other, await holidayKeys(start, end));
+  if (days.length === 0) return NextResponse.json({ error: "These dates are only weekend days or holidays" }, { status: 400 });
   if (days.length > MAX_DAYS) return NextResponse.json({ error: `A single request can cover at most ${MAX_DAYS} days` }, { status: 400 });
 
   const leave = await prisma.leaveRequest.create({

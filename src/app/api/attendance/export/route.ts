@@ -19,6 +19,7 @@ const CODE: Record<DayStatus, { text: string; fill?: string; font?: string }> = 
   unpaid: { text: "LOP", fill: "FFFFEDD5", font: "FFC2410C" },
   "leave-pending": { text: "L?", fill: "FFEDE9FE", font: "FF6D28D9" },
   weekend: { text: "WO", fill: "FFF1F5F9", font: "FF94A3B8" },
+  holiday: { text: "H", fill: "FFFAE8FF", font: "FFA21CAF" },
   today: { text: "–" },
   future: { text: "" },
   none: { text: "" },
@@ -54,10 +55,10 @@ export async function GET(req: NextRequest) {
   // ── Sheet 1: attendance grid ──
   const ws = wb.addWorksheet("Attendance", { views: [{ state: "frozen", xSplit: 2, ySplit: 3 }] });
   const days = team[0]?.days.map((d) => d.day) ?? [];
-  const totals = ["Calendar Days", "Working Days", "Present", "Absent", "Late Days", "Late Leave", "Paid Leave", "Unpaid Leave", "Pending", "Leave Balance"];
+  const totals = ["Calendar Days", "Working Days", "Holidays", "Present", "Absent", "Late Days", "Late Leave", "Paid Leave", "Unpaid Leave", "Pending", "Leave Balance"];
 
   ws.addRow([`Attendance — ${fmtMonth(month)}`]).font = { bold: true, size: 14 };
-  ws.addRow([`P = Present · A = Absent · P? = Awaiting approval · L = Paid leave · LOP = Unpaid leave · L? = Leave requested · WO = Weekend · * = weekend day counted (Saturday after a Friday off, Sunday before a Monday off) · orange = logged in late (after ${LATE_AFTER_LABEL}); 2 late days = half a day of leave, 3 = one day`]).font = { italic: true, size: 9, color: { argb: "FF64748B" } };
+  ws.addRow([`P = Present · A = Absent · P? = Awaiting approval · L = Paid leave · LOP = Unpaid leave · L? = Leave requested · WO = Weekend · H = Holiday · * = weekend day counted (Saturday after a Friday off, Sunday before a Monday off) · orange = logged in late (after ${LATE_AFTER_LABEL}); 2 late days = half a day of leave, 3 = one day`]).font = { italic: true, size: 9, color: { argb: "FF64748B" } };
 
   const header = ws.addRow(["Employee", "Email", "Role", ...days.map((d) => fmtDayKey(d, { day: "numeric", weekday: "narrow" })), ...totals]);
   header.eachCell((c) => {
@@ -75,6 +76,7 @@ export async function GET(req: NextRequest) {
       ...r.days.map((d) => `${CODE[d.status].text}${d.sandwich ? "*" : ""}`),
       r.summary.calendarDays,
       r.summary.workingDays,
+      r.summary.holidays,
       r.summary.present,
       r.summary.absent,
       r.summary.lateDays,
@@ -95,6 +97,7 @@ export async function GET(req: NextRequest) {
         cell.font = { bold: true, color: { argb: LATE.font }, size: 10 };
         cell.note = "Logged in late";
       }
+      if (d.holiday) cell.note = d.holiday.name;
     });
     const lateCell = row.getCell(4 + days.length + totals.indexOf("Late Days"));
     if (r.summary.lateDays) lateCell.font = { bold: true, color: { argb: LATE.font } };

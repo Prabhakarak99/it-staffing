@@ -10,15 +10,16 @@ export interface AttendancePromptData {
   quote: { text: string; author: string | null } | null;
 }
 
-/** The first-login-of-the-day popup: shown until today's attendance is marked (skipped on a leave day) */
+/** The first-login-of-the-day popup: shown until today's attendance is marked (skipped on a leave day or a company holiday) */
 export async function getAttendancePrompt(session: SessionPayload, firstName: string): Promise<AttendancePromptData | null> {
   if (!marksAttendance(session)) return null;
   const today = todayKey();
-  const [marked, onLeave] = await Promise.all([
+  const [marked, onLeave, holiday] = await Promise.all([
     prisma.attendance.findUnique({ where: { userId_day: { userId: session.userId, day: keyToDate(today) } }, select: { id: true } }),
     prisma.leaveRequest.findFirst({ where: { userId: session.userId, status: { in: ["pending", "approved"] }, days: { has: today } }, select: { id: true } }),
+    prisma.holiday.findFirst({ where: { day: keyToDate(today) }, select: { id: true } }),
   ]);
-  if (marked || onLeave) return null;
+  if (marked || onLeave || holiday) return null;
   const quote = await quoteForDay(today);
   return {
     firstName,

@@ -6,11 +6,12 @@ import { LATE_RULE_START, entryTime, isLate, lateLeaveDays } from "./late";
  * Days a leave request is charged for: every Mon–Fri in the range, plus the weekend days next to a
  * leave day: a Saturday after a Friday off, a Sunday before a Monday off. A weekend day next to an
  * existing (pending or approved) request is charged to this one only when not charged already, so
- * Fri + Mon leave = 4 days.
+ * Fri + Mon leave = 4 days. Company holidays in the range are not charged.
  */
-export function chargedDays(start: string, end: string, otherLeave: Set<string>) {
+export function chargedDays(start: string, end: string, otherLeave: Set<string>, holidays: Set<string> = new Set()) {
   const range = eachDay(start, end);
-  const inRange = new Set(range.filter((k) => !isWeekend(k)));
+  // Company holidays are not working days, so they are never charged (and a Friday holiday doesn't pull in Saturday)
+  const inRange = new Set(range.filter((k) => !isWeekend(k) && !holidays.has(k)));
 
   const charged = new Set(inRange);
   // Weekend days inside the range, plus the Sunday before a Monday start and the Saturday after a Friday end

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { entryTime, isLate, lateLeaveDays } from "./late";
+import { holidaysBetween } from "./holidays";
 import { ATTENDANCE_START, addDays, dateToKey, eachDay, isWeekend, keyToDate, monthRange, todayKey, weekday } from "./dates";
 
 export type DayStatus =
@@ -10,6 +11,7 @@ export type DayStatus =
   | "leave-pending"  // leave requested, waiting for approval
   | "absent"         // past working day without approved attendance or leave
   | "weekend"
+  | "holiday"        // company holiday / festival: not a working day, never absent or leave
   | "today"          // today, not marked yet
   | "future"
   | "none";          // before attendance tracking started for this person
@@ -23,11 +25,15 @@ export interface DayCell {
   markedAt?: string;
   /** Marked in after 7:40 PM IST (rule from 2026-11-17) */
   late?: boolean;
+  /** The company holiday on this day */
+  holiday?: { name: string; message: string | null };
 }
 
 export interface MonthSummary {
   calendarDays: number;
+  /** Mon–Fri, holidays left out */
   workingDays: number;
+  holidays: number;
   present: number;
   absent: number;
   paidLeave: number;
@@ -56,7 +62,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   const from = addDays(first, -3);
   const to = addDays(last, 3);
 
-  const [attendance, leaves] = await Promise.all([
+  const [attendance, leaves, holidayList] = await Promise.all([
     prisma.attendance.findMany({
       where: { userId, day: { gte: keyToDate(from), lte: keyToDate(to) } },
       select: { day: true, status: true, markedAt: true, reviewedAt: true, reviewNote: true },
@@ -65,7 +71,9 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
       where: { userId, status: { in: ["pending", "approved"] }, startDate: { lte: keyToDate(to) }, endDate: { gte: keyToDate(addDays(from, -2)) } },
       select: { days: true, status: true, paidDays: true },
     }),
+    holidaysBetween(from, to),
   ]);
+  const holidays = new Map(holidayList.map((h) => [h.day, h]));
 
   const marks = new Map(attendance.map((a) => [dateToKey(a.day), a.status]));
   // An admin's "Set to absent" counts on any day, a weekend included
@@ -85,6 +93,8 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   }
 
   const baseStatus = (k: string): DayStatus => {
+    // A holiday is never absent or leave; someone who still worked it (marked in) shows present
+    if (holidays.has(k) && marks.get(k) !== "approved" && marks.get(k) !== "pending") return "holiday";
     const leave = leaveByDay.get(k);
     if (leave) return leave;
     if (k > today) return "future";
@@ -100,6 +110,8 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
 
   const cells: DayCell[] = eachDay(first, last).map((day) => {
     const status = baseStatus(day);
+    const h = holidays.get(day);
+    if (status === "holiday" && h) return { day, status, holiday: { name: h.name, message: h.message } };
     const entry = status === "present" || status === "pending" ? entryAt.get(day) : undefined;
     if (status !== "weekend") return entry ? { day, status, markedAt: entry.toISOString(), ...(isLate(day, entry) ? { late: true } : {}) } : { day, status };
     // Friday off → that Saturday counts as off too; Monday off → the Sunday before it
@@ -116,7 +128,8 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
     days: cells,
     summary: {
       calendarDays,
-      workingDays: cells.filter((c) => !isWeekend(c.day)).length,
+      workingDays: cells.filter((c) => !isWeekend(c.day) && !holidays.has(c.day)).length,
+      holidays: count("holiday"),
       present: count("present"),
       absent: count("absent"),
       paidLeave: count("leave"),

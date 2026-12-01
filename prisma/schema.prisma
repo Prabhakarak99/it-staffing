@@ -62,6 +62,7 @@ model Company {
   autoJobApplications AutoJobApplication[]
   autoJobsConfigs AutoJobsConfig[]
   attendances Attendance[]
+  holidays Holiday[]
   leaveRequests LeaveRequest[]
   aiProviders AiProvider[]
   tailoredResumes TailoredResume[]
@@ -172,6 +173,7 @@ model User {
   leads                        Lead[]               @relation("LeadCreator")
   attendance                   Attendance[]         @relation("AttendanceUser")
   attendanceReviews            Attendance[]         @relation("AttendanceReviewer")
+  holidaysAdded                Holiday[]            @relation("HolidayCreatedBy")
   leaveRequests                LeaveRequest[]       @relation("LeaveUser")
   leaveReviews                 LeaveRequest[]       @relation("LeaveReviewer")
   tailoredResumes              TailoredResume[]
@@ -805,6 +807,24 @@ model AutoJobsConfig {
 // Days are India (IST) calendar dates, stored as DATE.
 
 /// One row per employee per day, created by the first-login "I'm in" popup and approved by a POC / Manager / Admin
+/// A company holiday or festival: not a working day, never charged as leave or absent
+model Holiday {
+  id        String   @id @default(cuid())
+  /// Set by the company filter in src/lib/prisma.ts; "unset" matches no company, so a save that skips the filter fails
+  companyId String   @default("unset")
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  day       DateTime @db.Date
+  name      String
+  /// Shown when someone clicks the day
+  message   String?
+  createdById String?
+  createdBy   User?    @relation("HolidayCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  @@unique([companyId, day])
+  @@index([companyId])
+}
+
 model Attendance {
   id           String    @id @default(cuid())
   /// Set by the company filter in src/lib/prisma.ts; "unset" matches no company, so a save that skips the filter fails
