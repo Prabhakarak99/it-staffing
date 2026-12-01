@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { ACCRUAL_START_MONTH, addDays, dateToKey, eachDay, isWeekend, keyToDate, monthOf, monthsBetween, todayKey, weekday } from "./dates";
+import { ACCRUAL_START_MONTH, addDays, dateToKey, eachDay, isWeekend, keyToDate, monthOf, monthsBetween, shiftMonth, todayKey, weekday } from "./dates";
 import { LATE_RULE_START, entryTime, isLate, lateLeaveDays } from "./late";
 
 /**
@@ -39,7 +39,7 @@ export async function otherLeaveDays(userId: string, excludeId?: string) {
 }
 
 export interface LeaveBalance {
-  /** 1 per month from the later of the accrual start and the employee's joining month */
+  /** 1 per completed month (credited once the month is over), from the later of the accrual start and the joining month */
   accrued: number;
   used: number;
   /** Paid days held by pending requests */
@@ -53,7 +53,8 @@ export async function getLeaveBalance(userId: string): Promise<LeaveBalance> {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { startDate: true, createdAt: true } });
   const joined = user ? monthOf(dateToKey(user.startDate ?? user.createdAt)) : ACCRUAL_START_MONTH;
   const from = joined > ACCRUAL_START_MONTH ? joined : ACCRUAL_START_MONTH;
-  const accrued = monthsBetween(from, monthOf(todayKey()));
+  // Credited after the month ends: on 1 December, November's leave is added (the current month is not counted yet)
+  const accrued = monthsBetween(from, shiftMonth(monthOf(todayKey()), -1));
 
   const [approved, pendingRows, marks] = await Promise.all([
     prisma.leaveRequest.aggregate({ where: { userId, status: "approved" }, _sum: { paidDays: true } }),

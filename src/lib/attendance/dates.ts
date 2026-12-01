@@ -8,7 +8,7 @@ export const ATTENDANCE_TZ = APP_TZ;
 /** First day attendance is tracked; earlier days are never shown as absent */
 export const ATTENDANCE_START = "2026-11-06";
 
-/** Paid leave accrues from this month (1 per month) */
+/** Paid leave accrues from this month (1 per month, credited after the month ends) */
 export const ACCRUAL_START_MONTH = "2026-11";
 
 const keyFormat = new Intl.DateTimeFormat("en-CA", { timeZone: ATTENDANCE_TZ, year: "numeric", month: "2-digit", day: "2-digit" });

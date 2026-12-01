@@ -333,7 +333,7 @@ function LeaveBalanceBar({ balance, canRequest, onRequest, viewing }: {
   viewing: { name: string } | null;
 }) {
   const items = [
-    { label: "Earned", value: balance.accrued, hint: "1 paid leave every month" },
+    { label: "Earned", value: balance.accrued, hint: "1 paid leave after each month ends" },
     { label: "Used", value: balance.used },
     { label: "Pending", value: balance.pending, hint: "In requests waiting for approval" },
     ...(balance.latePenalty ? [{ label: "Late logins", value: balance.latePenalty, hint: `Leave taken for logging in after ${LATE_AFTER_LABEL}` }] : []),
@@ -357,7 +357,7 @@ function LeaveBalanceBar({ balance, canRequest, onRequest, viewing }: {
           </div>
         ))}
       </div>
-      <p className="text-[11.5px] text-slate-500">Every employee earns 1 paid leave each month. Leave beyond the balance is unpaid (LOP).</p>
+      <p className="text-[11.5px] text-slate-500">Every employee earns 1 paid leave for each month worked, added once that month is over (e.g. November&apos;s leave on 1 December). Leave beyond the balance is unpaid (LOP).</p>
       {canRequest && (
         <Button className="ml-auto" onClick={onRequest}>
           <Plus className="h-4 w-4" /> Request Leave
