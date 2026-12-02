@@ -21,11 +21,34 @@ export function entryTime(a: Mark): Date | null {
   return !byAdmin && dayKeyOf(a.markedAt) === a.day.toISOString().slice(0, 10) ? a.markedAt : null;
 }
 
-/** Marked in after 7:40 PM IST on that day (the IST evening that is the same calendar date as the Central day) */
-export function isLate(dayKey: string, entry: Date | null): boolean {
+/**
+ * An admin's rule for one whole date (e.g. a portal issue): lateAfter null = nobody is late that day;
+ * "HH:MM" (IST, 24h) = late only after that time instead of 7:40 PM. Times before noon are after midnight.
+ */
+export interface DayRule { lateAfter: string | null; reason: string }
+
+/** UTC minutes from the attendance day's midnight at which a login becomes late, for an IST "HH:MM" cut-off */
+export function lateFromUtcMinutes(hhmm: string) {
+  const [h, m] = hhmm.split(":").map(Number);
+  const ist = (h < 12 ? h + 24 : h) * 60 + m; // 1:00 AM IST is the same working night
+  return ist + 1 - 330; // late from the next minute; IST = UTC + 5:30
+}
+
+/** "21:00" → "9:00 PM IST" */
+export const fmtIst = (hhmm: string) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"} IST`;
+};
+
+/**
+ * Marked in after 7:40 PM IST on that day (the IST evening that is the same calendar date as the Central
+ * day), or after the day's own cut-off when an admin set one; never late on a day set to "nobody is late".
+ */
+export function isLate(dayKey: string, entry: Date | null, rule?: DayRule | null): boolean {
   if (!entry || dayKey < LATE_RULE_START) return false;
+  if (rule && rule.lateAfter === null) return false;
   const [y, m, d] = dayKey.split("-").map(Number);
-  return entry.getTime() >= Date.UTC(y, m - 1, d, 0, LATE_FROM_UTC_MINUTES);
+  return entry.getTime() >= Date.UTC(y, m - 1, d, 0, rule?.lateAfter ? lateFromUtcMinutes(rule.lateAfter) : LATE_FROM_UTC_MINUTES);
 }
 
 /**

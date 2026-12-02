@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { entryTime, isLate, lateLeaveDays } from "./late";
 import { holidaysBetween } from "./holidays";
+import { dayRulesBetween } from "./day-rules";
 import { ATTENDANCE_START, addDays, dateToKey, eachDay, isWeekend, keyToDate, monthRange, todayKey, weekday } from "./dates";
 
 export type DayStatus =
@@ -64,7 +65,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
   const from = addDays(first, -3);
   const to = addDays(last, 3);
 
-  const [attendance, leaves, holidayList] = await Promise.all([
+  const [attendance, leaves, holidayList, dayRules] = await Promise.all([
     prisma.attendance.findMany({
       where: { userId, day: { gte: keyToDate(from), lte: keyToDate(to) } },
       select: { day: true, status: true, markedAt: true, reviewedAt: true, reviewNote: true, lateExcused: true, lateExcuseNote: true },
@@ -74,6 +75,7 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
       select: { days: true, status: true, paidDays: true },
     }),
     holidaysBetween(from, to),
+    dayRulesBetween(from, to),
   ]);
   const holidays = new Map(holidayList.map((h) => [h.day, h]));
 
@@ -118,8 +120,10 @@ export async function buildMonth(userId: string, month: string, trackFrom?: stri
     const entry = status === "present" || status === "pending" ? entryAt.get(day) : undefined;
     if (status !== "weekend") {
       if (!entry) return { day, status };
-      const late = isLate(day, entry);
-      const excuse = late ? excused.get(day) : undefined;
+      // The date's own rule (portal issue, outing…) first, then a per-person excuse
+      const rule = dayRules.get(day);
+      const late = isLate(day, entry, rule);
+      const excuse = late ? excused.get(day) : isLate(day, entry) ? rule?.reason : undefined;
       return { day, status, markedAt: entry.toISOString(), ...(late && !excuse ? { late: true } : {}), ...(excuse ? { lateExcused: excuse } : {}) };
     }
     // Friday off → that Saturday counts as off too; Monday off → the Sunday before it

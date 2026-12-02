@@ -63,6 +63,7 @@ model Company {
   autoJobsConfigs AutoJobsConfig[]
   attendances Attendance[]
   holidays Holiday[]
+  attendanceDayRules AttendanceDayRule[]
   leaveRequests LeaveRequest[]
   aiProviders AiProvider[]
   tailoredResumes TailoredResume[]
@@ -174,6 +175,7 @@ model User {
   attendance                   Attendance[]         @relation("AttendanceUser")
   attendanceReviews            Attendance[]         @relation("AttendanceReviewer")
   holidaysAdded                Holiday[]            @relation("HolidayCreatedBy")
+  attendanceDayRules           AttendanceDayRule[]  @relation("AttendanceDayRuleBy")
   leaveRequests                LeaveRequest[]       @relation("LeaveUser")
   leaveReviews                 LeaveRequest[]       @relation("LeaveReviewer")
   tailoredResumes              TailoredResume[]
@@ -819,6 +821,24 @@ model Holiday {
   message   String?
   createdById String?
   createdBy   User?    @relation("HolidayCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  @@unique([companyId, day])
+  @@index([companyId])
+}
+
+/// An admin's late-login rule for one whole date (portal issue, team outing…): nobody late, or a later cut-off
+model AttendanceDayRule {
+  id        String   @id @default(cuid())
+  /// Set by the company filter in src/lib/prisma.ts; "unset" matches no company, so a save that skips the filter fails
+  companyId String   @default("unset")
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  day       DateTime @db.Date
+  /// null = nobody is late that day; "HH:MM" IST = late only after that time
+  lateAfter String?
+  reason    String
+  createdById String?
+  createdBy   User?    @relation("AttendanceDayRuleBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
 
   @@unique([companyId, day])

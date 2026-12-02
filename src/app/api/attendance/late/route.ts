@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { canEditAttendance } from "@/lib/attendance/access";
 import { isDayKey, keyToDate } from "@/lib/attendance/dates";
 import { entryTime, isLate } from "@/lib/attendance/late";
+import { dayRulesBetween, type DayRuleInfo } from "@/lib/attendance/day-rules";
 
 export interface LateRow {
   attendanceId: string;
@@ -15,8 +16,8 @@ export interface LateRow {
   note: string | null;
 }
 
-/** Everyone who marked in late on `day` (excused ones included) */
-async function lateOn(day: string): Promise<LateRow[]> {
+/** Everyone still late on `day` under that date's rule, if any (per-person excused ones included) */
+async function lateOn(day: string, rule?: DayRuleInfo): Promise<LateRow[]> {
   const rows = await prisma.attendance.findMany({
     where: { day: keyToDate(day), status: { in: ["approved", "pending"] } },
     select: {
@@ -26,7 +27,7 @@ async function lateOn(day: string): Promise<LateRow[]> {
   });
   return rows
     .map((a) => ({ a, entry: entryTime(a) }))
-    .filter(({ entry }) => isLate(day, entry))
+    .filter(({ entry }) => isLate(day, entry, rule))
     .map(({ a, entry }) => ({
       attendanceId: a.id,
       userId: a.userId,
@@ -46,7 +47,10 @@ export async function GET(req: NextRequest) {
   if (!canEditAttendance(session)) return NextResponse.json({ error: "Only administrators can change late logins" }, { status: 403 });
   const day = req.nextUrl.searchParams.get("day");
   if (!isDayKey(day)) return NextResponse.json({ error: "Pick a date" }, { status: 400 });
-  return NextResponse.json(await lateOn(day));
+  const rule = (await dayRulesBetween(day, day)).get(day) ?? null;
+  // How many marked in after the standard time that day, before the date's rule
+  const standardLate = rule ? (await lateOn(day)).length : null;
+  return NextResponse.json({ rows: await lateOn(day, rule ?? undefined), rule, standardLate });
 }
 
 /**
@@ -69,7 +73,8 @@ export async function POST(req: NextRequest) {
   if (excused && !note) return NextResponse.json({ error: "Add a reason, e.g. System issue" }, { status: 400 });
 
   // Only that day's late logins, never the admin's own
-  const late = new Set((await lateOn(day)).filter((r) => r.userId !== session.userId).map((r) => r.attendanceId));
+  const rule = (await dayRulesBetween(day, day)).get(day);
+  const late = new Set((await lateOn(day, rule)).filter((r) => r.userId !== session.userId).map((r) => r.attendanceId));
   const target = ids.filter((id) => late.has(id));
   if (!target.length) return NextResponse.json({ error: "None of those are late logins on this day" }, { status: 400 });
 
@@ -77,5 +82,5 @@ export async function POST(req: NextRequest) {
     where: { id: { in: target } },
     data: excused ? { lateExcused: true, lateExcuseNote: note } : { lateExcused: false, lateExcuseNote: null },
   });
-  return NextResponse.json({ updated: target.length, rows: await lateOn(day) });
+  return NextResponse.json({ updated: target.length, rows: await lateOn(day, rule) });
 }

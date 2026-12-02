@@ -12,7 +12,8 @@ import { Toast, useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { fmtDayKey, fmtMonth, shiftMonth, weekday } from "@/lib/attendance/dates";
 import type { LeaveBalance } from "@/lib/attendance/leave";
-import { LATE_AFTER_LABEL, LATE_RULE_START, LOGIN_TIME_LABEL } from "@/lib/attendance/late";
+import { LATE_AFTER_LABEL, LATE_RULE_START, LOGIN_TIME_LABEL, fmtIst } from "@/lib/attendance/late";
+import type { DayRuleInfo } from "@/lib/attendance/day-rules";
 import { isEditableDay } from "@/lib/attendance/cells";
 import type { DayCell, DayStatus, MonthSummary, MonthView } from "@/lib/attendance/month";
 import type { TeamMonthRow } from "@/lib/attendance/team";
@@ -1097,6 +1098,7 @@ function HolidaysDialog({ year: initialYear, canEdit, notify, onChanged, onClose
 }
 
 const LATE_REASONS = ["System issue", "Network / internet issue", "Power cut", "Approved by manager"];
+const DAY_REASONS = ["Portal issue", "Team outing", "System issue", "Office event"];
 
 /** Admins: pick a date, see who logged in late, and set them to on time (e.g. a system issue) or back to late */
 function LateLoginsDialog({ today, canEdit, notify, onChanged, onClose }: {
@@ -1112,21 +1114,59 @@ function LateLoginsDialog({ today, canEdit, notify, onChanged, onClose }: {
   const [note, setNote] = useState("System issue");
   const [busy, setBusy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [rule, setRule] = useState<DayRuleInfo | null>(null);
+  const [standardLate, setStandardLate] = useState<number | null>(null);
+  const [editingRule, setEditingRule] = useState(false);
+  const [ruleForm, setRuleForm] = useState({ mode: "none" as "none" | "time", time: "21:00", reason: "Portal issue" });
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let live = true;
     fetch(`/api/attendance/late?day=${day}`)
       .then(async (r) => (r.ok ? r.json() : Promise.reject((await r.json().catch(() => ({}))).error ?? "Could not load")))
-      .then((list: LateRow[]) => {
+      .then((data: { rows: LateRow[]; rule: DayRuleInfo | null; standardLate: number | null }) => {
         if (!live) return;
-        setRows(list);
-        setPicked(new Set(list.filter((r) => !r.excused).map((r) => r.attendanceId)));
+        setRows(data.rows);
+        setRule(data.rule);
+        setStandardLate(data.standardLate);
+        setPicked(new Set(data.rows.filter((r) => !r.excused).map((r) => r.attendanceId)));
       })
       .catch((e) => live && (setRows([]), setLoadError(String(e))));
     return () => { live = false; };
-  }, [day]);
+  }, [day, reload]);
 
-  const pickDay = (d: string) => { if (!d) return; setRows(null); setLoadError(""); setDay(d); };
+  const pickDay = (d: string) => { if (!d) return; setRows(null); setLoadError(""); setEditingRule(false); setDay(d); };
+
+  /** The whole date, for everyone (also people who mark in later): on time, or a later login time */
+  const saveRule = async () => {
+    setBusy("rule");
+    const res = await fetch("/api/attendance/late/day", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day, lateAfter: ruleForm.mode === "time" ? ruleForm.time : null, reason: ruleForm.reason }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => ({}));
+    setBusy(null);
+    if (!res?.ok) return notify(data?.error ?? "Could not save", "error");
+    notify(`${fmtDayKey(day)}: ${ruleForm.mode === "time" ? `late only after ${fmtIst(ruleForm.time)}` : "everyone on time"} (${ruleForm.reason})`, "success");
+    setEditingRule(false);
+    setReload((n) => n + 1);
+    onChanged();
+  };
+  const resetRule = async () => {
+    if (!confirm(`Reset ${fmtDayKey(day)} to the standard login time? Late logins that day count as late again.`)) return;
+    setBusy("reset");
+    const res = await fetch(`/api/attendance/late/day?day=${day}`, { method: "DELETE" }).catch(() => null);
+    setBusy(null);
+    if (!res?.ok) return notify("Could not reset the date", "error");
+    notify(`${fmtDayKey(day)} reset to the standard login time`, "success");
+    setReload((n) => n + 1);
+    onChanged();
+  };
+  const startEdit = () => {
+    setRuleForm(rule ? { mode: rule.lateAfter ? "time" : "none", time: rule.lateAfter ?? "21:00", reason: rule.reason } : { mode: "none", time: "21:00", reason: "Portal issue" });
+    setEditingRule(true);
+  };
 
   const apply = async (ids: string[], excused: boolean) => {
     setBusy(excused ? "excuse" : ids[0]);
@@ -1157,16 +1197,69 @@ function LateLoginsDialog({ today, canEdit, notify, onChanged, onClose }: {
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-50"><Clock className="h-4 w-4 text-orange-600" /></div>
           <div className="min-w-0 flex-1">
             <p className="text-[14px] font-bold text-slate-900">Late logins</p>
-            <p className="text-[11.5px] text-slate-500">Set a late login to on time, e.g. after a system issue. It then isn&apos;t counted as late or charged as leave.</p>
+            <p className="text-[11.5px] text-slate-500">Set a whole date or single people to on time, e.g. a portal issue or team outing. It then isn&apos;t counted as late or charged as leave.</p>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-orange-50/40 px-5 py-3">
           <label className="text-[12px] font-semibold text-slate-700" htmlFor="late-day">Date</label>
-          <input id="late-day" type="date" className={field} value={day} max={today} onChange={(e) => pickDay(e.target.value)} />
-          <span className="text-[12px] text-slate-500">{fmtDayKey(day, { weekday: "long" })} · late after {LATE_AFTER_LABEL}</span>
+          <input id="late-day" type="date" className={field} value={day} onChange={(e) => pickDay(e.target.value)} />
+          <span className="text-[12px] text-slate-500">{fmtDayKey(day, { weekday: "long" })} · late after {rule ? (rule.lateAfter ? fmtIst(rule.lateAfter) : "— (everyone on time)") : LATE_AFTER_LABEL}</span>
         </div>
+
+        {/* Everyone on this date */}
+        {rows && !loadError && (
+          <div className="border-b border-slate-100 px-5 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Everyone on this date</p>
+            {!editingRule ? (
+              rule ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+                  <Check className="h-4 w-4 text-emerald-600" />
+                  <span className="min-w-0 flex-1 text-[12.5px] text-emerald-800">
+                    <b>{rule.lateAfter ? `Late only after ${fmtIst(rule.lateAfter)}` : "Everyone on time (standard login time)"}</b> · {rule.reason}
+                    {standardLate ? <span className="block text-[11.5px] text-emerald-700">{standardLate} {standardLate === 1 ? "person" : "people"} logged in after {LATE_AFTER_LABEL} that day{rule.lateAfter ? "; only logins after the new time count as late" : "; none of them count as late"}.</span> : null}
+                  </span>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={startEdit}>Change</Button>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void resetRule()}>
+                    {busy === "reset" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Reset date
+                  </Button>
+                </div>
+              ) : (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <span className="flex-1 text-[12.5px] text-slate-600">Standard login time ({LOGIN_TIME_LABEL}, late after {LATE_AFTER_LABEL}).</span>
+                  <Button size="sm" variant="outline" onClick={startEdit}><Clock className="h-3.5 w-3.5" /> Change for everyone</Button>
+                </div>
+              )
+            ) : (
+              <div className="mt-1.5 space-y-2 rounded-lg bg-emerald-50/60 p-3">
+                <label className="flex items-center gap-2 text-[12.5px] text-slate-700">
+                  <input type="radio" className="accent-emerald-600" checked={ruleForm.mode === "none"} onChange={() => setRuleForm((r) => ({ ...r, mode: "none" }))} />
+                  Everyone on time (nobody counted late)
+                </label>
+                <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-slate-700">
+                  <input type="radio" className="accent-emerald-600" checked={ruleForm.mode === "time"} onChange={() => setRuleForm((r) => ({ ...r, mode: "time" }))} />
+                  Late only after
+                  <input type="time" className={cn(field, "h-8 w-[120px]")} value={ruleForm.time} onChange={(e) => setRuleForm((r) => ({ ...r, mode: "time", time: e.target.value }))} />
+                  <span className="text-slate-500">IST</span>
+                </label>
+                <input className={cn(field, "w-full")} placeholder="Reason, e.g. Portal issue" maxLength={300} value={ruleForm.reason} onChange={(e) => setRuleForm((r) => ({ ...r, reason: e.target.value }))} />
+                <div className="flex flex-wrap gap-1.5">
+                  {DAY_REASONS.map((r) => (
+                    <button key={r} type="button" onClick={() => setRuleForm((f) => ({ ...f, reason: r }))} className={cn("rounded-full border px-2.5 py-0.5 text-[11px] font-medium", ruleForm.reason === r ? "border-emerald-300 bg-emerald-100 text-emerald-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100")}>{r}</button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500">Applies to everyone in the company on {fmtDayKey(day)}, also people who mark in later that day.</p>
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={!!busy || !ruleForm.reason.trim() || (ruleForm.mode === "time" && !ruleForm.time)} onClick={() => void saveRule()}>
+                    {busy === "rule" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Save for everyone
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setEditingRule(false)}>Cancel</Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto px-5 py-3">
           {!rows ? (
@@ -1174,7 +1267,7 @@ function LateLoginsDialog({ today, canEdit, notify, onChanged, onClose }: {
           ) : loadError ? (
             <p className="py-4 text-[12.5px] font-medium text-rose-600">{loadError}</p>
           ) : rows.length === 0 ? (
-            <p className="py-6 text-center text-[12.5px] text-slate-400">Nobody logged in late on {fmtDayKey(day)}.</p>
+            <p className="py-6 text-center text-[12.5px] text-slate-400">{day > today ? "This date hasn't happened yet." : `Nobody counts as late on ${fmtDayKey(day)}.`}</p>
           ) : (
             <>
               {open.length > 0 && (

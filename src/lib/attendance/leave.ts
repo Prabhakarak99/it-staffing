@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ACCRUAL_START_MONTH, addDays, dateToKey, eachDay, isWeekend, keyToDate, monthOf, monthsBetween, shiftMonth, todayKey, weekday } from "./dates";
 import { LATE_RULE_START, entryTime, isLate, lateLeaveDays } from "./late";
+import { dayRulesBetween } from "./day-rules";
 
 /**
  * Days a leave request is charged for: every Mon–Fri in the range, plus the weekend days next to a
@@ -56,7 +57,7 @@ export async function getLeaveBalance(userId: string): Promise<LeaveBalance> {
   // Credited after the month ends: on 1 December, November's leave is added (the current month is not counted yet)
   const accrued = monthsBetween(from, shiftMonth(monthOf(todayKey()), -1));
 
-  const [approved, pendingRows, marks] = await Promise.all([
+  const [approved, pendingRows, marks, dayRules] = await Promise.all([
     prisma.leaveRequest.aggregate({ where: { userId, status: "approved" }, _sum: { paidDays: true } }),
     prisma.leaveRequest.findMany({ where: { userId, status: "pending" }, select: { totalDays: true } }),
     prisma.attendance.findMany({
@@ -64,12 +65,14 @@ export async function getLeaveBalance(userId: string): Promise<LeaveBalance> {
       where: { userId, status: { in: ["approved", "pending"] }, day: { gte: keyToDate(LATE_RULE_START) }, lateExcused: false },
       select: { day: true, markedAt: true, reviewedAt: true, reviewNote: true },
     }),
+    // Whole dates an admin set to on time / a later login time
+    dayRulesBetween(LATE_RULE_START, todayKey()),
   ]);
   // Late days are counted per calendar month, then turned into leave
   const lateByMonth = new Map<string, number>();
   for (const a of marks) {
     const key = dateToKey(a.day);
-    if (isLate(key, entryTime(a))) lateByMonth.set(monthOf(key), (lateByMonth.get(monthOf(key)) ?? 0) + 1);
+    if (isLate(key, entryTime(a), dayRules.get(key))) lateByMonth.set(monthOf(key), (lateByMonth.get(monthOf(key)) ?? 0) + 1);
   }
   const latePenalty = [...lateByMonth.values()].reduce((n, late) => n + lateLeaveDays(late), 0);
   const used = approved._sum.paidDays ?? 0;
