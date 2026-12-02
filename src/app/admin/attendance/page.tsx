@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { prisma, unscopedPrisma } from "@/lib/prisma";
 import { canViewScreen } from "@/lib/screen-access";
 import { ATTENDANCE_SCREEN, canApprove, canEditAttendance, marksAttendance, reviewableBy } from "@/lib/attendance/access";
 import { dateToKey, isMonthKey, monthOf, todayKey } from "@/lib/attendance/dates";
@@ -46,11 +46,17 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
 
   // Approvers can open any employee's calendar from the Team tab
   const viewUserId = tab === "my" && approver && sp.user ? sp.user : session.userId;
-  const viewUser = await prisma.user.findUnique({
-    where: { id: viewUserId },
-    select: { id: true, firstName: true, lastName: true, email: true, startDate: true, createdAt: true },
-  });
-  if (!viewUser) redirect("/admin/attendance");
+  const select = { id: true, firstName: true, lastName: true, email: true, startDate: true, createdAt: true } as const;
+  // The Super Admin's own account lives in its home company, so it isn't found inside another
+  // company: look it up across companies (their own attendance there is just empty)
+  const viewUser = viewUserId === session.userId
+    ? await unscopedPrisma.user.findUnique({ where: { id: viewUserId }, select })
+    : await prisma.user.findUnique({ where: { id: viewUserId }, select });
+  if (!viewUser) {
+    // An employee of another company (or removed): back to the team, never back to this same address
+    if (viewUserId !== session.userId) redirect(approver ? "/admin/attendance?tab=team" : "/admin/attendance?tab=my");
+    redirect("/admin");
+  }
   const trackFrom = dateToKey(viewUser.startDate ?? viewUser.createdAt);
 
   const [monthView, balance, leaves] = await Promise.all([
